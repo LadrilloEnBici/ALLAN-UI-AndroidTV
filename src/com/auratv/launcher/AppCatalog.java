@@ -67,8 +67,7 @@ public class AppCatalog {
             "com.crunchyroll.crunchyroid",
             "com.amazon.amazonvideo.livingroom",
             "com.valvesoftware.steamlink",
-            "org.videolan.vlc",
-            "com.stremioturbo.unlocker"
+            "org.videolan.vlc"
     );
 
     static {
@@ -98,6 +97,7 @@ public class AppCatalog {
 
     private static final Set<String> EXCLUDED_PACKAGES = new HashSet<>(Arrays.asList(
             "com.auratv.launcher",
+            "com.stremioturbo.unlocker",
             "com.google.android.tvlauncher",
             "com.klevico.monet",
             "com.android.tv.settings"

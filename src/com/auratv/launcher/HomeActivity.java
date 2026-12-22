@@ -13,6 +13,9 @@ import android.graphics.Outline;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
+import android.media.tv.TvContract;
+import android.media.tv.TvInputInfo;
+import android.media.tv.TvInputManager;
 import android.net.Uri;
 import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
@@ -62,6 +65,7 @@ public class HomeActivity extends Activity {
 
     // Core canvas & top controls
     private AmbientBackdropView backdropView;
+    private Button btnInputPill;
     private Button btnTurboPill;
     private Button btnThemePill;
     private Button btnSettingsPill;
@@ -145,6 +149,7 @@ public class HomeActivity extends Activity {
         int savedTheme = prefs.getInt(KEY_THEME, AmbientBackdropView.THEME_OBSIDIAN_AURA);
         backdropView.setThemeMode(savedTheme);
         updateThemeButtonLabel();
+        updateTurboButtonLabel();
 
         // Render cached weather immediately on cold start
         renderWeather(LiveFeedService.loadCachedWeather(this));
@@ -164,6 +169,7 @@ public class HomeActivity extends Activity {
     protected void onResume() {
         super.onResume();
         backdropView.startAmbientMotion();
+        updateTurboButtonLabel();
 
         mainHandler.removeCallbacks(clockTicker);
         mainHandler.post(clockTicker);
@@ -278,12 +284,17 @@ public class HomeActivity extends Activity {
         brand.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         bar.addView(brand);
 
-        btnTurboPill = makeGlassPill("⚡ Turbo");
+        btnInputPill = makeGlassPill("⎆ Input");
+        btnInputPill.setId(View.generateViewId());
+        btnInputPill.setOnClickListener(v -> openInputsSelector());
+        bar.addView(btnInputPill);
+
+        btnTurboPill = makeGlassPill("⚡ Turbo • ON");
         btnTurboPill.setId(View.generateViewId());
-        btnTurboPill.setOnClickListener(v -> launchPackageOrToast("com.stremioturbo.unlocker", "Stremio Turbo no instalado"));
+        btnTurboPill.setOnClickListener(v -> openTurboSettingsModal());
         bar.addView(btnTurboPill);
 
-        btnThemePill = makeGlassPill("◐ Obsidian Aura");
+        btnThemePill = makeGlassPill("◐ Glass Frost");
         btnThemePill.setId(View.generateViewId());
         btnThemePill.setOnClickListener(v -> cycleTheme());
         bar.addView(btnThemePill);
@@ -294,7 +305,9 @@ public class HomeActivity extends Activity {
         bar.addView(btnSettingsPill);
 
         // Explicit horizontal wiring for top pills
-        btnTurboPill.setNextFocusLeftId(btnTurboPill.getId());
+        btnInputPill.setNextFocusLeftId(btnInputPill.getId());
+        btnInputPill.setNextFocusRightId(btnTurboPill.getId());
+        btnTurboPill.setNextFocusLeftId(btnInputPill.getId());
         btnTurboPill.setNextFocusRightId(btnThemePill.getId());
         btnThemePill.setNextFocusLeftId(btnTurboPill.getId());
         btnThemePill.setNextFocusRightId(btnSettingsPill.getId());
@@ -316,10 +329,11 @@ public class HomeActivity extends Activity {
         row.addView(buildShowsSlideCard());
 
         // Wire top bar down to slide card
+        btnInputPill.setNextFocusDownId(slideCard.getId());
         btnTurboPill.setNextFocusDownId(slideCard.getId());
         btnThemePill.setNextFocusDownId(slideCard.getId());
         btnSettingsPill.setNextFocusDownId(slideCard.getId());
-        slideCard.setNextFocusUpId(btnTurboPill.getId());
+        slideCard.setNextFocusUpId(btnInputPill.getId());
 
         return row;
     }
@@ -691,6 +705,7 @@ public class HomeActivity extends Activity {
     }
 
     private void openCurrentSlide() {
+        maybeEngageStremioTurbo("com.stremio.one");
         if (slides.isEmpty()) {
             launchPackageOrToast("com.stremio.one", "Stremio no instalado");
             return;
@@ -971,6 +986,7 @@ public class HomeActivity extends Activity {
     }
 
     private void launchApp(AppCatalog.AppItem item) {
+        maybeEngageStremioTurbo(item.packageName);
         Intent intent = AppCatalog.getLaunchIntent(this, item.packageName);
         if (intent == null) {
             Toast.makeText(this, "No se pudo abrir " + item.label, Toast.LENGTH_SHORT).show();
@@ -984,6 +1000,37 @@ public class HomeActivity extends Activity {
         }
     }
 
+    private void maybeEngageStremioTurbo(String packageName) {
+        if (packageName == null) return;
+        boolean isStremio = packageName.equals("com.stremio.one")
+                || packageName.equals("com.stremio.tv")
+                || packageName.equals("com.stremio.beta");
+        if (isStremio && StremioTurboService.isAutoTurboEnabled(this)) {
+            StremioTurboService.start(this);
+        }
+    }
+
+    private void openTurboSettingsModal() {
+        new TurboSettingsDialog(this, new TurboSettingsDialog.OnStateChangedListener() {
+            @Override
+            public void onTurboStateChanged() {
+                updateTurboButtonLabel();
+            }
+
+            @Override
+            public void onLaunchStremioRequested() {
+                maybeEngageStremioTurbo("com.stremio.one");
+                launchPackageOrToast("com.stremio.one", "Stremio no instalado");
+            }
+        }).show();
+    }
+
+    private void updateTurboButtonLabel() {
+        if (btnTurboPill == null) return;
+        boolean on = StremioTurboService.isAutoTurboEnabled(this);
+        btnTurboPill.setText(on ? "⚡ Turbo • ON" : "⚡ Turbo • OFF");
+    }
+
     private void launchPackageOrToast(String pkg, String fallbackMsg) {
         Intent intent = AppCatalog.getLaunchIntent(this, pkg);
         if (intent == null) {
@@ -992,6 +1039,51 @@ public class HomeActivity extends Activity {
         }
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         startActivity(intent);
+    }
+
+    private void openInputsSelector() {
+        // 1. Primary: Official Android TV & XGIMI native Inputs switcher (com.xgimi.misckey/.MainActivity)
+        try {
+            Intent viewInputs = new Intent("com.android.tv.action.VIEW_INPUTS");
+            viewInputs.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(viewInputs);
+            return;
+        } catch (Exception ignored) {}
+
+        // 2. Fallback: Enumerate hardware HDMI inputs via TvInputManager
+        try {
+            TvInputManager tim = (TvInputManager) getSystemService(Context.TV_INPUT_SERVICE);
+            if (tim != null) {
+                List<TvInputInfo> hwInputs = new ArrayList<>();
+                List<String> labels = new ArrayList<>();
+                for (TvInputInfo info : tim.getTvInputList()) {
+                    if (info.isPassthroughInput()) {
+                        hwInputs.add(info);
+                        CharSequence lbl = info.loadLabel(this);
+                        labels.add(lbl != null && lbl.length() > 0 ? lbl.toString() : info.getId());
+                    }
+                }
+                if (!hwInputs.isEmpty()) {
+                    new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                            .setTitle("Entradas HDMI / Input")
+                            .setItems(labels.toArray(new String[0]), (d, which) -> {
+                                TvInputInfo chosen = hwInputs.get(which);
+                                try {
+                                    Uri uri = TvContract.buildChannelUriForPassthroughInput(chosen.getId());
+                                    Intent tv = new Intent(Intent.ACTION_VIEW, uri);
+                                    tv.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                                    startActivity(tv);
+                                } catch (Exception e) {
+                                    Toast.makeText(this, "No se pudo cambiar a " + labels.get(which), Toast.LENGTH_SHORT).show();
+                                }
+                            })
+                            .show();
+                    return;
+                }
+            }
+        } catch (Exception ignored) {}
+
+        Toast.makeText(this, "No se encontraron entradas HDMI disponibles", Toast.LENGTH_SHORT).show();
     }
 
     private void openSystemSettings() {
