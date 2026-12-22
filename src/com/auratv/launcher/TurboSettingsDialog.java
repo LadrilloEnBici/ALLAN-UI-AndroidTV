@@ -51,11 +51,13 @@ public class TurboSettingsDialog {
     private TextView tvValSoft;
     private TextView tvValHard;
     private TextView tvValCache;
+    private TextView tvValPreBuf;
 
     private int customConns;
     private int customSoftMBps;
     private int customHardMBps;
     private int customCacheGB;
+    private int customPreBufMB;
 
     public TurboSettingsDialog(Activity activity, OnStateChangedListener listener) {
         this.activity = activity;
@@ -69,7 +71,8 @@ public class TurboSettingsDialog {
         customConns = sp.getInt("conns", 90);
         customSoftMBps = (int) Math.max(4, sp.getLong("softBytes", 12L * 1048576L) / 1048576L);
         customHardMBps = (int) Math.max(10, sp.getLong("hardBytes", 60L * 1048576L) / 1048576L);
-        customCacheGB = (int) (sp.getLong("cacheBytes", 2L * 1073741824L) / 1073741824L);
+        customCacheGB = (int) (sp.getLong("cacheBytes", 5L * 1073741824L) / 1073741824L);
+        customPreBufMB = sp.getInt("preBufferMB", 150);
     }
 
     public void show() {
@@ -190,34 +193,34 @@ public class TurboSettingsDialog {
 
         Button bXgimi = makePresetBtn(
                 "🛡 XGIMI / 2GB RAM Optimo (Recomendado)",
-                "90 hilos  •  Soft 12 MB/s  •  Tope 60 MB/s (480 Mbps)",
+                "90 hilos  •  60 MB/s  •  Cache 5 GB  •  Pre-Buffer +150 MB",
                 Color.parseColor("#132B21"), Color.parseColor("#2ECC71")
         );
-        bXgimi.setOnClickListener(v -> applyPreset("XGIMI Optimo", 90, 12, 60, 8, 12000, 3000, customCacheGB));
+        bXgimi.setOnClickListener(v -> applyPreset("XGIMI Optimo", 90, 12, 60, 8, 12000, 3000, 5, 150));
         left.addView(bXgimi);
 
         Button bFast = makePresetBtn(
-                "⚡ 4K Rapido (Wi-Fi 5GHz fuerte)",
-                "120 hilos  •  Soft 18 MB/s  •  Tope 80 MB/s (640 Mbps)",
+                "⚡ 4K / Archivos Grandes (Colchon Maximo)",
+                "120 hilos  •  80 MB/s  •  Cache 8 GB  •  Pre-Buffer +300 MB",
                 Color.parseColor("#162336"), Color.parseColor("#00D2FF")
         );
-        bFast.setOnClickListener(v -> applyPreset("4K Rapido", 120, 18, 80, 10, 12000, 3000, customCacheGB));
+        bFast.setOnClickListener(v -> applyPreset("4K Archivos Grandes", 120, 18, 80, 10, 12000, 3000, 8, 300));
         left.addView(bFast);
 
         Button bGentle = makePresetBtn(
                 "🌊 Suave / Anti-cortes (Router sensible)",
-                "65 hilos  •  Soft 8 MB/s  •  Tope 40 MB/s (320 Mbps)",
+                "65 hilos  •  40 MB/s  •  Cache 5 GB  •  Pre-Buffer +100 MB",
                 Color.parseColor("#1C1F33"), Color.parseColor("#7B5BF2")
         );
-        bGentle.setOnClickListener(v -> applyPreset("Suave", 65, 8, 40, 6, 15000, 3500, customCacheGB));
+        bGentle.setOnClickListener(v -> applyPreset("Suave", 65, 8, 40, 6, 15000, 3500, 5, 100));
         left.addView(bGentle);
 
         Button bDef = makePresetBtn(
                 "↩ Restaurar Default Original de Stremio",
-                "55 hilos  •  Soft 2.5 MB/s  •  Tope 3.5 MB/s",
+                "55 hilos  •  Soft 2.5 MB/s  •  Cache 2 GB  •  Pre-Buffer OFF",
                 Color.parseColor("#161A26"), Color.parseColor("#334155")
         );
-        bDef.setOnClickListener(v -> applyPresetRaw("Default Original", 55, 2621440L, 3670016L, 5, 20000, 4000, 2L * 1073741824L));
+        bDef.setOnClickListener(v -> applyPresetRaw("Default Original", 55, 2621440L, 3670016L, 5, 20000, 4000, 2L * 1073741824L, 0));
         left.addView(bDef);
 
         Button bOpen = makeButton("▶ Abrir Stremio con este perfil ahora", Color.parseColor("#168049"), Color.parseColor("#2ECC71"), true);
@@ -278,8 +281,13 @@ public class TurboSettingsDialog {
 
         tvValCache = new TextView(activity);
         manBox.addView(makeStepper("Cache disco", tvValCache,
-                () -> { customCacheGB = customCacheGB > 2 ? 2 : 0; updateStepperLabels(); },
-                () -> { customCacheGB = customCacheGB < 2 ? 2 : 5; updateStepperLabels(); }));
+                () -> { customCacheGB = prevCache(customCacheGB); updateStepperLabels(); },
+                () -> { customCacheGB = nextCache(customCacheGB); updateStepperLabels(); }));
+
+        tvValPreBuf = new TextView(activity);
+        manBox.addView(makeStepper("Pre-Buffer", tvValPreBuf,
+                () -> { customPreBufMB = prevPreBuf(customPreBufMB); updateStepperLabels(); },
+                () -> { customPreBufMB = nextPreBuf(customPreBufMB); updateStepperLabels(); }));
 
         updateStepperLabels();
 
@@ -289,8 +297,8 @@ public class TurboSettingsDialog {
         amLp.topMargin = dp(8);
         bApplyMan.setLayoutParams(amLp);
         bApplyMan.setOnClickListener(v -> applyPreset(
-                "Manual (" + customConns + "h)",
-                customConns, customSoftMBps, customHardMBps, 8, 12000, 3000, customCacheGB));
+                "Manual (" + customConns + "h • +" + customPreBufMB + "MB)",
+                customConns, customSoftMBps, customHardMBps, 8, 12000, 3000, customCacheGB, customPreBufMB));
         manBox.addView(bApplyMan);
 
         right.addView(manBox);
@@ -327,24 +335,52 @@ public class TurboSettingsDialog {
         }
     }
 
+    private int nextCache(int cur) {
+        if (cur < 2) return 2;
+        if (cur < 5) return 5;
+        if (cur < 8) return 8;
+        return 10;
+    }
+
+    private int prevCache(int cur) {
+        if (cur > 8) return 8;
+        if (cur > 5) return 5;
+        if (cur > 2) return 2;
+        return 0;
+    }
+
+    private int nextPreBuf(int cur) {
+        if (cur < 100) return 100;
+        if (cur < 150) return 150;
+        return 300;
+    }
+
+    private int prevPreBuf(int cur) {
+        if (cur > 150) return 150;
+        if (cur > 100) return 100;
+        return 0;
+    }
+
     private void updateStepperLabels() {
         tvValConns.setText(String.valueOf(customConns));
         tvValSoft.setText(customSoftMBps + " MB/s");
         tvValHard.setText(customHardMBps + " MB/s");
         tvValCache.setText(customCacheGB + " GB");
+        tvValPreBuf.setText(customPreBufMB == 0 ? "OFF" : "+" + customPreBufMB + " MB");
     }
 
-    private void applyPreset(String label, int conns, int softMBps, int hardMBps, int minPeers, int hsMs, int reqMs, int cacheGB) {
+    private void applyPreset(String label, int conns, int softMBps, int hardMBps, int minPeers, int hsMs, int reqMs, int cacheGB, int preBufMB) {
         customConns = conns;
         customSoftMBps = softMBps;
         customHardMBps = hardMBps;
         customCacheGB = cacheGB;
+        customPreBufMB = preBufMB;
         updateStepperLabels();
-        applyPresetRaw(label, conns, softMBps * 1048576L, hardMBps * 1048576L, minPeers, hsMs, reqMs, cacheGB * 1073741824L);
+        applyPresetRaw(label, conns, softMBps * 1048576L, hardMBps * 1048576L, minPeers, hsMs, reqMs, cacheGB * 1073741824L, preBufMB);
     }
 
-    private void applyPresetRaw(String label, int conns, long softBytes, long hardBytes, int minPeers, int hsMs, int reqMs, long cacheBytes) {
-        StremioTurboService.saveProfile(activity, label, conns, softBytes, hardBytes, minPeers, hsMs, reqMs, cacheBytes);
+    private void applyPresetRaw(String label, int conns, long softBytes, long hardBytes, int minPeers, int hsMs, int reqMs, long cacheBytes, int preBufMB) {
+        StremioTurboService.saveProfile(activity, label, conns, softBytes, hardBytes, minPeers, hsMs, reqMs, cacheBytes, preBufMB);
         showFeedback(true, "Guardando perfil '" + label + "'...");
 
         executor.execute(() -> {
@@ -354,12 +390,16 @@ public class TurboSettingsDialog {
                 StremioTurboClient.LiveStats live = StremioTurboClient.fetchLiveStats();
                 mainHandler.post(() -> {
                     renderLive(snap, live);
-                    showFeedback(true, "✓ Perfil '" + label + "' aplicado en vivo (" + snap.btMaxConnections + " hilos • " + snap.hardStr() + ").");
+                    showFeedback(true, "✓ Perfil '" + label + "' aplicado (" + snap.btMaxConnections
+                            + " hilos • Cache " + snap.cacheStr()
+                            + " • Pre-Buffer " + (preBufMB == 0 ? "OFF" : "+" + preBufMB + " MB") + ").");
                     Toast.makeText(activity, "⚡ Stremio Turbo: " + label, Toast.LENGTH_SHORT).show();
                 });
             } catch (Exception offline) {
                 mainHandler.post(() -> showFeedback(true,
-                        "✓ Perfil '" + label + "' guardado. Se aplicara automaticamente apenas abras Stremio."));
+                        "✓ Perfil '" + label + "' guardado (Cache " + (cacheBytes / 1073741824L)
+                                + " GB • Pre-Buffer " + (preBufMB == 0 ? "OFF" : "+" + preBufMB + " MB")
+                                + "). Se aplicara al abrir Stremio."));
             }
         });
     }
@@ -393,9 +433,9 @@ public class TurboSettingsDialog {
 
         StringBuilder sb = new StringBuilder();
         sb.append("• Conexiones max: ").append(snap.btMaxConnections).append("\n");
-        sb.append("• Soft Limit: ").append(snap.softStr()).append("\n");
-        sb.append("• Hard Limit: ").append(snap.hardStr()).append("\n");
-        sb.append("• Cache disco: ").append(snap.cacheStr());
+        sb.append("• Soft / Hard: ").append(snap.softStr()).append(" / ").append(snap.hardStr()).append("\n");
+        sb.append("• Cache disco: ").append(snap.cacheStr()).append("\n");
+        sb.append("• Pre-Buffer: ").append(StremioTurboService.prefetchStatus);
         if (live != null && live.activeTorrents > 0) {
             sb.append(String.format("\n• Descarga ahora: %.2f MB/s (%d peers)", live.downloadMBps, live.connectedPeers));
         }

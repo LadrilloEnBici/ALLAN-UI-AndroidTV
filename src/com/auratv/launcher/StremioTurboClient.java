@@ -1,5 +1,6 @@
 package com.auratv.launcher;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
@@ -12,7 +13,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.Iterator;
 
 /**
- * Local HTTP client for Stremio's internal streaming server (127.0.0.1:11470).
+ * Local HTTP client for Stremio's internal streaming server (127.0.0.1:11470),
+ * supporting settings management, live swarm telemetry, and gentle disk pre-buffering.
  */
 public class StremioTurboClient {
 
@@ -45,17 +47,30 @@ public class StremioTurboClient {
             return String.format("%.1f GB", cacheSize / 1073741824.0);
         }
 
-        public boolean matches(int conns, long soft, long hard) {
+        public boolean matches(int conns, long soft, long hard, long cache) {
             return btMaxConnections == conns
                     && btDownloadSpeedSoftLimit == soft
-                    && btDownloadSpeedHardLimit == hard;
+                    && btDownloadSpeedHardLimit == hard
+                    && (cache < 0 || cacheSize == cache);
         }
+    }
+
+    public static class ActiveStream {
+        public String infoHash = "";
+        public int fileIdx = 0;
+        public String streamName = "";
+        public long streamLen = 0;
+        public long downloaded = 0;
+        public double downloadMBps = 0.0;
+        public int peers = 0;
+        public double streamProgress = 0.0;
     }
 
     public static class LiveStats {
         public int activeTorrents = 0;
         public double downloadMBps = 0.0;
         public int connectedPeers = 0;
+        public ActiveStream primaryStream = null;
     }
 
     public static Snapshot fetchSettings() throws Exception {
@@ -84,14 +99,94 @@ public class StremioTurboClient {
             JSONObject root = new JSONObject(body);
             Iterator<String> keys = root.keys();
             while (keys.hasNext()) {
-                JSONObject item = root.optJSONObject(keys.next());
+                String hash = keys.next();
+                JSONObject item = root.optJSONObject(hash);
                 if (item == null) continue;
+
                 st.activeTorrents++;
-                st.downloadMBps += item.optDouble("downloadSpeed", 0.0) / 1048576.0;
-                st.connectedPeers += item.optInt("peers", 0);
+                double spd = item.optDouble("downloadSpeed", 0.0) / 1048576.0;
+                int peers = item.optInt("peers", 0);
+                st.downloadMBps += spd;
+                st.connectedPeers += peers;
+
+                ActiveStream as = parseActiveStream(hash, item);
+                if (st.primaryStream == null || as.downloadMBps > st.primaryStream.downloadMBps
+                        || as.streamLen > st.primaryStream.streamLen) {
+                    st.primaryStream = as;
+                }
             }
         } catch (Exception ignored) {}
         return st;
+    }
+
+    private static ActiveStream parseActiveStream(String hash, JSONObject item) {
+        ActiveStream as = new ActiveStream();
+        as.infoHash = hash;
+        as.streamName = item.optString("streamName", item.optString("name", ""));
+        as.streamLen = item.optLong("streamLen", 0L);
+        as.downloaded = item.optLong("downloaded", 0L);
+        as.downloadMBps = item.optDouble("downloadSpeed", 0.0) / 1048576.0;
+        as.peers = item.optInt("peers", 0);
+        as.streamProgress = item.optDouble("streamProgress", 0.0);
+
+        JSONArray files = item.optJSONArray("files");
+        if (files != null && files.length() > 0) {
+            int bestIdx = 0;
+            long bestLen = -1;
+            for (int i = 0; i < files.length(); i++) {
+                JSONObject f = files.optJSONObject(i);
+                if (f == null) continue;
+                String fName = f.optString("name", "");
+                long fLen = f.optLong("length", 0L);
+                if (!as.streamName.isEmpty() && fName.equals(as.streamName)) {
+                    bestIdx = i;
+                    bestLen = fLen;
+                    break;
+                }
+                if (fLen > bestLen) {
+                    bestLen = fLen;
+                    bestIdx = i;
+                }
+            }
+            as.fileIdx = bestIdx;
+            if (as.streamLen <= 0 && bestLen > 0) {
+                as.streamLen = bestLen;
+            }
+        }
+        return as;
+    }
+
+    /**
+     * Reads a small byte range from Stremio's local streaming server and discards it
+     * in a tiny 32 KB buffer (0 MB RAM growth). This forces stremio-server to fetch
+     * and persist those torrent pieces ahead of playback into its local disk cache.
+     */
+    public static long warmDiskRange(String infoHash, int fileIdx, long startByte, long endByte, byte[] scratchBuf) throws Exception {
+        String urlStr = BASE_URL + "/" + infoHash + "/" + fileIdx;
+        HttpURLConnection conn = null;
+        long totalRead = 0;
+        try {
+            conn = (HttpURLConnection) new URL(urlStr).openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(3000);
+            conn.setReadTimeout(12000);
+            conn.setRequestProperty("Range", "bytes=" + startByte + "-" + endByte);
+            conn.setRequestProperty("User-Agent", "ALLAN-UI-PreBuffer/2.4");
+
+            int code = conn.getResponseCode();
+            if (code != 206 && code != 200) {
+                throw new Exception("HTTP " + code);
+            }
+            InputStream is = conn.getInputStream();
+            int n;
+            while ((n = is.read(scratchBuf)) != -1) {
+                totalRead += n;
+            }
+            is.close();
+            return totalRead;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
     }
 
     public static Snapshot applySettings(
