@@ -2,7 +2,10 @@ package com.auratv.launcher;
 
 import android.app.Activity;
 import android.app.Dialog;
+import android.content.Intent;
 import android.content.SharedPreferences;
+import android.net.Uri;
+import android.provider.Settings;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
@@ -67,12 +70,13 @@ public class TurboSettingsDialog {
     }
 
     private void loadCurrentPrefs() {
+        StremioTurboService.ensureDefaultsMigrated(activity);
         SharedPreferences sp = activity.getSharedPreferences(StremioTurboService.PREFS, Activity.MODE_PRIVATE);
-        customConns = sp.getInt("conns", 90);
-        customSoftMBps = (int) Math.max(4, sp.getLong("softBytes", 12L * 1048576L) / 1048576L);
-        customHardMBps = (int) Math.max(10, sp.getLong("hardBytes", 60L * 1048576L) / 1048576L);
-        customCacheGB = (int) (sp.getLong("cacheBytes", 5L * 1073741824L) / 1073741824L);
-        customPreBufMB = sp.getInt("preBufferMB", 150);
+        customConns = sp.getInt("conns", 120);
+        customSoftMBps = (int) Math.max(4, sp.getLong("softBytes", 18L * 1048576L) / 1048576L);
+        customHardMBps = (int) Math.max(10, sp.getLong("hardBytes", 80L * 1048576L) / 1048576L);
+        customCacheGB = (int) (sp.getLong("cacheBytes", 8L * 1073741824L) / 1073741824L);
+        customPreBufMB = sp.getInt("preBufferMB", 300);
     }
 
     public void show() {
@@ -191,21 +195,21 @@ public class TurboSettingsDialog {
 
         left.addView(makeSectionTitle("PERFILES CALIBRADOS"));
 
-        Button bXgimi = makePresetBtn(
-                "🛡 XGIMI / 2GB RAM Optimo (Recomendado)",
-                "90 hilos  •  60 MB/s  •  Cache 5 GB  •  Pre-Buffer +150 MB",
-                Color.parseColor("#132B21"), Color.parseColor("#2ECC71")
-        );
-        bXgimi.setOnClickListener(v -> applyPreset("XGIMI Optimo", 90, 12, 60, 8, 12000, 3000, 5, 150));
-        left.addView(bXgimi);
-
         Button bFast = makePresetBtn(
-                "⚡ 4K / Archivos Grandes (Colchon Maximo)",
+                "⚡ 4K / Archivos Grandes (Predeterminado)",
                 "120 hilos  •  80 MB/s  •  Cache 8 GB  •  Pre-Buffer +300 MB",
-                Color.parseColor("#162336"), Color.parseColor("#00D2FF")
+                Color.parseColor("#132B21"), Color.parseColor("#2ECC71")
         );
         bFast.setOnClickListener(v -> applyPreset("4K Archivos Grandes", 120, 18, 80, 10, 12000, 3000, 8, 300));
         left.addView(bFast);
+
+        Button bXgimi = makePresetBtn(
+                "🛡 XGIMI / 2GB RAM Equilibrado",
+                "90 hilos  •  60 MB/s  •  Cache 5 GB  •  Pre-Buffer +150 MB",
+                Color.parseColor("#162336"), Color.parseColor("#00D2FF")
+        );
+        bXgimi.setOnClickListener(v -> applyPreset("XGIMI Optimo", 90, 12, 60, 8, 12000, 3000, 5, 150));
+        left.addView(bXgimi);
 
         Button bGentle = makePresetBtn(
                 "🌊 Suave / Anti-cortes (Router sensible)",
@@ -223,16 +227,37 @@ public class TurboSettingsDialog {
         bDef.setOnClickListener(v -> applyPresetRaw("Default Original", 55, 2621440L, 3670016L, 5, 20000, 4000, 2L * 1073741824L, 0));
         left.addView(bDef);
 
-        Button bOpen = makeButton("▶ Abrir Stremio con este perfil ahora", Color.parseColor("#168049"), Color.parseColor("#2ECC71"), true);
-        LinearLayout.LayoutParams openLp = new LinearLayout.LayoutParams(
+        LinearLayout actionRow = new LinearLayout(activity);
+        actionRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams actLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        openLp.topMargin = dp(4);
+        actLp.topMargin = dp(4);
+        actionRow.setLayoutParams(actLp);
+
+        Button bOpen = makeButton("▶ Abrir Stremio", Color.parseColor("#168049"), Color.parseColor("#2ECC71"), true);
+        LinearLayout.LayoutParams openLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        openLp.rightMargin = dp(8);
         bOpen.setLayoutParams(openLp);
         bOpen.setOnClickListener(v -> {
             dialog.dismiss();
             if (listener != null) listener.onLaunchStremioRequested();
         });
-        left.addView(bOpen);
+        actionRow.addView(bOpen);
+
+        Button bClearCache = makeButton("🧹 Borrar cache", Color.parseColor("#1C2233"), Color.parseColor("#475569"), false);
+        bClearCache.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        bClearCache.setOnClickListener(v -> {
+            try {
+                Intent info = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                info.setData(Uri.parse("package:com.stremio.one"));
+                info.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                activity.startActivity(info);
+            } catch (Exception ignored) {}
+        });
+        actionRow.addView(bClearCache);
+
+        left.addView(actionRow);
 
         cols.addView(left);
 
@@ -308,7 +333,7 @@ public class TurboSettingsDialog {
         scroll.addView(sheet);
         outer.addView(scroll);
 
-        bXgimi.requestFocus();
+        bFast.requestFocus();
         return outer;
     }
 
@@ -412,8 +437,8 @@ public class TurboSettingsDialog {
                 mainHandler.post(() -> renderLive(snap, live));
             } catch (Exception e) {
                 SharedPreferences sp = activity.getSharedPreferences(StremioTurboService.PREFS, Activity.MODE_PRIVATE);
-                String savedLabel = sp.getString("label", "XGIMI Optimo");
-                int savedConns = sp.getInt("conns", 90);
+                String savedLabel = sp.getString("label", "4K Archivos Grandes");
+                int savedConns = sp.getInt("conns", 120);
                 mainHandler.post(() -> {
                     tvStatusPill.setText("● Listo (Stremio en espera)");
                     tvStatusPill.setTextColor(Color.parseColor("#FFD166"));

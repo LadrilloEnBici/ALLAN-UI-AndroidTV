@@ -54,8 +54,27 @@ public class StremioTurboService extends Service {
         ctx.getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean("auto_turbo", enabled).apply();
     }
 
+    public static void ensureDefaultsMigrated(Context ctx) {
+        SharedPreferences sp = ctx.getSharedPreferences(PREFS, MODE_PRIVATE);
+        if (sp.getInt("turboSchemaVersion", 1) < 2) {
+            sp.edit()
+                    .putInt("turboSchemaVersion", 2)
+                    .putString("label", "4K Archivos Grandes")
+                    .putInt("conns", 120)
+                    .putLong("softBytes", 18L * 1048576L)
+                    .putLong("hardBytes", 80L * 1048576L)
+                    .putInt("minPeers", 10)
+                    .putInt("handshakeMs", 12000)
+                    .putInt("requestMs", 3000)
+                    .putLong("cacheBytes", 8L * 1073741824L)
+                    .putInt("preBufferMB", 300)
+                    .apply();
+        }
+    }
+
     public static int getPreBufferMB(Context ctx) {
-        return ctx.getSharedPreferences(PREFS, MODE_PRIVATE).getInt("preBufferMB", 150);
+        ensureDefaultsMigrated(ctx);
+        return ctx.getSharedPreferences(PREFS, MODE_PRIVATE).getInt("preBufferMB", 300);
     }
 
     public static void setPreBufferMB(Context ctx, int mb) {
@@ -75,6 +94,7 @@ public class StremioTurboService extends Service {
             int preBufferMB
     ) {
         ctx.getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                .putInt("turboSchemaVersion", 2)
                 .putString("label", label)
                 .putInt("conns", conns)
                 .putLong("softBytes", softBytes)
@@ -160,20 +180,21 @@ public class StremioTurboService extends Service {
     }
 
     private void guardLoop() {
+        ensureDefaultsMigrated(this);
         long lastSeenOnlineMs = System.currentTimeMillis();
         boolean notifiedFirstApply = false;
 
         while (workerActive.get()) {
             try {
                 SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
-                int conns = sp.getInt("conns", 90);
-                long soft = sp.getLong("softBytes", 12L * 1048576L);
-                long hard = sp.getLong("hardBytes", 60L * 1048576L);
-                int minPeers = sp.getInt("minPeers", 8);
+                int conns = sp.getInt("conns", 120);
+                long soft = sp.getLong("softBytes", 18L * 1048576L);
+                long hard = sp.getLong("hardBytes", 80L * 1048576L);
+                int minPeers = sp.getInt("minPeers", 10);
                 int handshake = sp.getInt("handshakeMs", 12000);
                 int reqTimeout = sp.getInt("requestMs", 3000);
-                long cache = sp.getLong("cacheBytes", 5L * 1073741824L);
-                String label = sp.getString("label", "XGIMI Optimo");
+                long cache = sp.getLong("cacheBytes", 8L * 1073741824L);
+                String label = sp.getString("label", "4K Archivos Grandes");
 
                 try {
                     StremioTurboClient.Snapshot cur = StremioTurboClient.fetchSettings();
@@ -216,8 +237,8 @@ public class StremioTurboService extends Service {
         while (workerActive.get()) {
             try {
                 SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
-                int preBufMB = sp.getInt("preBufferMB", 150);
-                long cacheBytes = sp.getLong("cacheBytes", 5L * 1073741824L);
+                int preBufMB = sp.getInt("preBufferMB", 300);
+                long cacheBytes = sp.getLong("cacheBytes", 8L * 1073741824L);
 
                 if (preBufMB <= 0 || cacheBytes < 1073741824L) {
                     prefetchStatus = "Desactivado";
