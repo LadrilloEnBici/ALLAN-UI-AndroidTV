@@ -13,8 +13,9 @@ import java.nio.charset.StandardCharsets;
 import java.util.Iterator;
 
 /**
- * Local HTTP client for Stremio's internal streaming server (127.0.0.1:11470),
- * supporting settings management, live swarm telemetry, and gentle disk pre-buffering.
+ * Local HTTP client for Stremio's internal streaming server (127.0.0.1:11470).
+ * Accurately resolves the actively playing episode in multi-file season packs
+ * using selections[] priority>=1 + exact pieceLength alignment.
  */
 public class StremioTurboClient {
 
@@ -47,29 +48,37 @@ public class StremioTurboClient {
             return String.format("%.1f GB", cacheSize / 1073741824.0);
         }
 
-        public boolean matches(int conns, long soft, long hard, long cache) {
+        public boolean matches(int conns, long soft, long hard, int minPeers, int hsMs, int reqMs, long cache) {
             return btMaxConnections == conns
                     && btDownloadSpeedSoftLimit == soft
                     && btDownloadSpeedHardLimit == hard
+                    && btMinPeersForStable == minPeers
+                    && btHandshakeTimeout == hsMs
+                    && btRequestTimeout == reqMs
                     && (cache < 0 || cacheSize == cache);
         }
     }
 
     public static class ActiveStream {
         public String infoHash = "";
-        public int fileIdx = 0;
+        public int fileIdx = -1; // -1 means unknown (never guess blindly in multi-file packs!)
         public String streamName = "";
         public long streamLen = 0;
+        public long fileOffsetInTorrent = 0;
+        public long pieceLength = 0;
+        public long activePlayByte = 0;
+        public long bufferedAheadBytes = 0;
         public long downloaded = 0;
         public double downloadMBps = 0.0;
         public int peers = 0;
-        public double streamProgress = 0.0;
+        public int unchoked = 0;
     }
 
     public static class LiveStats {
         public int activeTorrents = 0;
         public double downloadMBps = 0.0;
         public int connectedPeers = 0;
+        public int unchokedPeers = 0;
         public ActiveStream primaryStream = null;
     }
 
@@ -106,12 +115,14 @@ public class StremioTurboClient {
                 st.activeTorrents++;
                 double spd = item.optDouble("downloadSpeed", 0.0) / 1048576.0;
                 int peers = item.optInt("peers", 0);
+                int unchoked = item.optInt("unchoked", 0);
                 st.downloadMBps += spd;
                 st.connectedPeers += peers;
+                st.unchokedPeers += unchoked;
 
                 ActiveStream as = parseActiveStream(hash, item);
-                if (st.primaryStream == null || as.downloadMBps > st.primaryStream.downloadMBps
-                        || as.streamLen > st.primaryStream.streamLen) {
+                if (st.primaryStream == null || (as.fileIdx >= 0 && st.primaryStream.fileIdx < 0)
+                        || as.downloadMBps > st.primaryStream.downloadMBps) {
                     st.primaryStream = as;
                 }
             }
@@ -123,43 +134,105 @@ public class StremioTurboClient {
         ActiveStream as = new ActiveStream();
         as.infoHash = hash;
         as.streamName = item.optString("streamName", item.optString("name", ""));
-        as.streamLen = item.optLong("streamLen", 0L);
         as.downloaded = item.optLong("downloaded", 0L);
         as.downloadMBps = item.optDouble("downloadSpeed", 0.0) / 1048576.0;
         as.peers = item.optInt("peers", 0);
-        as.streamProgress = item.optDouble("streamProgress", 0.0);
+        as.unchoked = item.optInt("unchoked", 0);
 
         JSONArray files = item.optJSONArray("files");
-        if (files != null && files.length() > 0) {
-            int bestIdx = 0;
-            long bestLen = -1;
-            for (int i = 0; i < files.length(); i++) {
-                JSONObject f = files.optJSONObject(i);
-                if (f == null) continue;
-                String fName = f.optString("name", "");
-                long fLen = f.optLong("length", 0L);
-                if (!as.streamName.isEmpty() && fName.equals(as.streamName)) {
-                    bestIdx = i;
-                    bestLen = fLen;
-                    break;
+        JSONArray selections = item.optJSONArray("selections");
+
+        // Find the active player's priority>=1 selection (never touch priority==0!)
+        JSONObject activeSel = null;
+        if (selections != null) {
+            int bestPrio = 0;
+            for (int i = 0; i < selections.length(); i++) {
+                JSONObject sel = selections.optJSONObject(i);
+                if (sel == null) continue;
+                int prio = sel.optInt("priority", 0);
+                if (prio > bestPrio) {
+                    bestPrio = prio;
+                    activeSel = sel;
                 }
-                if (fLen > bestLen) {
-                    bestLen = fLen;
-                    bestIdx = i;
-                }
-            }
-            as.fileIdx = bestIdx;
-            if (as.streamLen <= 0 && bestLen > 0) {
-                as.streamLen = bestLen;
             }
         }
+
+        if (files == null || files.length() == 0) {
+            return as;
+        }
+
+        // Single-file torrent (movie) -> trivially fileIdx = 0
+        if (files.length() == 1) {
+            JSONObject f0 = files.optJSONObject(0);
+            if (f0 != null) {
+                as.fileIdx = 0;
+                as.streamName = f0.optString("name", as.streamName);
+                as.streamLen = f0.optLong("length", 0L);
+                as.fileOffsetInTorrent = f0.optLong("offset", 0L);
+                if (activeSel != null) {
+                    long selTo = activeSel.optLong("to", 0L);
+                    long selFrom = activeSel.optLong("from", 0L);
+                    long selOff = activeSel.optLong("offset", 0L);
+                    as.pieceLength = inferPieceLength(as.fileOffsetInTorrent, as.streamLen, selTo);
+                    if (as.pieceLength > 0) {
+                        as.activePlayByte = Math.max(0L, selFrom * as.pieceLength - as.fileOffsetInTorrent);
+                        as.bufferedAheadBytes = selOff * as.pieceLength;
+                    }
+                }
+            }
+            return as;
+        }
+
+        // Multi-file season pack: match active priority>=1 selection strictly to the exact episode!
+        if (activeSel != null) {
+            long selFrom = activeSel.optLong("from", -1L);
+            long selTo = activeSel.optLong("to", -1L);
+            long selOff = activeSel.optLong("offset", 0L);
+
+            if (selFrom >= 0 && selTo > selFrom) {
+                // Test standard BitTorrent power-of-2 piece lengths: 128 KB .. 32 MB
+                for (long pLen = 131072L; pLen <= 33554432L; pLen <<= 1) {
+                    for (int i = 0; i < files.length(); i++) {
+                        JSONObject f = files.optJSONObject(i);
+                        if (f == null) continue;
+                        long fOff = f.optLong("offset", 0L);
+                        long fLen = f.optLong("length", 0L);
+                        if (fLen < 50L * 1048576L) continue;
+
+                        long fStartPiece = fOff / pLen;
+                        long fEndPiece = (fOff + fLen) / pLen;
+
+                        // Active selection must lie inside this file AND its end piece must match file end (+/- 2 pieces)
+                        if (selFrom >= fStartPiece - 1 && Math.abs(selTo - fEndPiece) <= 2) {
+                            as.fileIdx = i;
+                            as.streamName = f.optString("name", as.streamName);
+                            as.streamLen = fLen;
+                            as.fileOffsetInTorrent = fOff;
+                            as.pieceLength = pLen;
+                            as.activePlayByte = Math.max(0L, selFrom * pLen - fOff);
+                            as.bufferedAheadBytes = selOff * pLen;
+                            return as;
+                        }
+                    }
+                }
+            }
+        }
+
         return as;
     }
 
+    private static long inferPieceLength(long fOff, long fLen, long selTo) {
+        if (selTo <= 0 || fLen <= 0) return 0L;
+        for (long pLen = 131072L; pLen <= 33554432L; pLen <<= 1) {
+            long fEndPiece = (fOff + fLen) / pLen;
+            if (Math.abs(selTo - fEndPiece) <= 4) return pLen;
+        }
+        return 0L;
+    }
+
     /**
-     * Reads a small byte range from Stremio's local streaming server and discards it
-     * in a tiny 32 KB buffer (0 MB RAM growth). This forces stremio-server to fetch
-     * and persist those torrent pieces ahead of playback into its local disk cache.
+     * Gentle single-range disk warmer (only called if user explicitly enables Pre-Buffer
+     * and the exact active file's ahead buffer is below threshold).
      */
     public static long warmDiskRange(String infoHash, int fileIdx, long startByte, long endByte, byte[] scratchBuf) throws Exception {
         String urlStr = BASE_URL + "/" + infoHash + "/" + fileIdx;
@@ -171,12 +244,10 @@ public class StremioTurboClient {
             conn.setConnectTimeout(3000);
             conn.setReadTimeout(12000);
             conn.setRequestProperty("Range", "bytes=" + startByte + "-" + endByte);
-            conn.setRequestProperty("User-Agent", "ALLAN-UI-PreBuffer/2.4");
+            conn.setRequestProperty("User-Agent", "ALLAN-UI-PreBuffer/2.5");
 
             int code = conn.getResponseCode();
-            if (code != 206 && code != 200) {
-                throw new Exception("HTTP " + code);
-            }
+            if (code != 206 && code != 200) throw new Exception("HTTP " + code);
             InputStream is = conn.getInputStream();
             int n;
             while ((n = is.read(scratchBuf)) != -1) {
@@ -226,9 +297,7 @@ public class StremioTurboClient {
             os.close();
 
             int code = conn.getResponseCode();
-            if (code < 200 || code >= 300) {
-                throw new Exception("HTTP " + code);
-            }
+            if (code < 200 || code >= 300) throw new Exception("HTTP " + code);
             try {
                 readStream(conn.getInputStream());
             } catch (Exception ignored) {}

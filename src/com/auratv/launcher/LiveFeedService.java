@@ -167,10 +167,10 @@ public class LiveFeedService {
             if (i < series.size() && mixed.size() < 8) mixed.add(series.get(i));
         }
 
-        // Download compact RGB_565 widescreen backdrops for instant silky transitions
+        // Download compact RGB_565 widescreen backdrops (560x315 keeps RAM ultra-low on 1.7 GB projectors)
         for (ShowSlide s : mixed) {
             if (s.backdropUrl != null && !s.backdropUrl.isEmpty()) {
-                Bitmap bmp = downloadScaledBackdrop(s.backdropUrl, 720, 405);
+                Bitmap bmp = downloadScaledBackdrop(s.backdropUrl, 560, 315);
                 if (bmp != null) {
                     s.backdropBitmap = bmp;
                     s.accentColor = sampleBackdropAccent(bmp);

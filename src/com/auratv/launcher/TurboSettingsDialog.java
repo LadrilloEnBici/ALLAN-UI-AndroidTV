@@ -72,11 +72,11 @@ public class TurboSettingsDialog {
     private void loadCurrentPrefs() {
         StremioTurboService.ensureDefaultsMigrated(activity);
         SharedPreferences sp = activity.getSharedPreferences(StremioTurboService.PREFS, Activity.MODE_PRIVATE);
-        customConns = sp.getInt("conns", 120);
-        customSoftMBps = (int) Math.max(4, sp.getLong("softBytes", 18L * 1048576L) / 1048576L);
+        customConns = sp.getInt("conns", 140);
+        customSoftMBps = (int) Math.max(4, sp.getLong("softBytes", 16L * 1048576L) / 1048576L);
         customHardMBps = (int) Math.max(10, sp.getLong("hardBytes", 80L * 1048576L) / 1048576L);
         customCacheGB = (int) (sp.getLong("cacheBytes", 8L * 1073741824L) / 1073741824L);
-        customPreBufMB = sp.getInt("preBufferMB", 300);
+        customPreBufMB = sp.getInt("preBufferMB", 0);
     }
 
     public void show() {
@@ -196,27 +196,27 @@ public class TurboSettingsDialog {
         left.addView(makeSectionTitle("PERFILES CALIBRADOS"));
 
         Button bFast = makePresetBtn(
-                "⚡ 4K / Archivos Grandes (Predeterminado)",
-                "120 hilos  •  80 MB/s  •  Cache 8 GB  •  Pre-Buffer +300 MB",
+                "⚡ 4K Estable LATAM/Internacional (Predeterminado)",
+                "140 hilos  •  80 MB/s  •  Cache 8 GB  •  Timeouts 20s/8s (sin soltar seeders)",
                 Color.parseColor("#132B21"), Color.parseColor("#2ECC71")
         );
-        bFast.setOnClickListener(v -> applyPreset("4K Archivos Grandes", 120, 18, 80, 10, 12000, 3000, 8, 300));
+        bFast.setOnClickListener(v -> applyPreset("4K Estable", 140, 16, 80, 12, 20000, 8000, 8, 0));
         left.addView(bFast);
 
         Button bXgimi = makePresetBtn(
                 "🛡 XGIMI / 2GB RAM Equilibrado",
-                "90 hilos  •  60 MB/s  •  Cache 5 GB  •  Pre-Buffer +150 MB",
+                "100 hilos  •  60 MB/s  •  Cache 5 GB  •  Timeouts 20s/8s",
                 Color.parseColor("#162336"), Color.parseColor("#00D2FF")
         );
-        bXgimi.setOnClickListener(v -> applyPreset("XGIMI Optimo", 90, 12, 60, 8, 12000, 3000, 5, 150));
+        bXgimi.setOnClickListener(v -> applyPreset("XGIMI Equilibrado", 100, 12, 60, 10, 20000, 8000, 5, 0));
         left.addView(bXgimi);
 
         Button bGentle = makePresetBtn(
                 "🌊 Suave / Anti-cortes (Router sensible)",
-                "65 hilos  •  40 MB/s  •  Cache 5 GB  •  Pre-Buffer +100 MB",
+                "75 hilos  •  40 MB/s  •  Cache 5 GB  •  Ultra estable",
                 Color.parseColor("#1C1F33"), Color.parseColor("#7B5BF2")
         );
-        bGentle.setOnClickListener(v -> applyPreset("Suave", 65, 8, 40, 6, 15000, 3500, 5, 100));
+        bGentle.setOnClickListener(v -> applyPreset("Suave", 75, 8, 40, 8, 20000, 8000, 5, 0));
         left.addView(bGentle);
 
         Button bDef = makePresetBtn(
@@ -322,8 +322,8 @@ public class TurboSettingsDialog {
         amLp.topMargin = dp(8);
         bApplyMan.setLayoutParams(amLp);
         bApplyMan.setOnClickListener(v -> applyPreset(
-                "Manual (" + customConns + "h • +" + customPreBufMB + "MB)",
-                customConns, customSoftMBps, customHardMBps, 8, 12000, 3000, customCacheGB, customPreBufMB));
+                "Manual (" + customConns + "h)",
+                customConns, customSoftMBps, customHardMBps, 12, 20000, 8000, customCacheGB, customPreBufMB));
         manBox.addView(bApplyMan);
 
         right.addView(manBox);
@@ -457,12 +457,16 @@ public class TurboSettingsDialog {
         tvStatusPill.setTextColor(Color.parseColor("#8FF0B7"));
 
         StringBuilder sb = new StringBuilder();
-        sb.append("• Conexiones max: ").append(snap.btMaxConnections).append("\n");
+        sb.append("• Conexiones max: ").append(snap.btMaxConnections).append("  (Timeouts ")
+                .append(snap.btHandshakeTimeout / 1000).append("s/").append(snap.btRequestTimeout / 1000).append("s)\n");
         sb.append("• Soft / Hard: ").append(snap.softStr()).append(" / ").append(snap.hardStr()).append("\n");
-        sb.append("• Cache disco: ").append(snap.cacheStr()).append("\n");
-        sb.append("• Pre-Buffer: ").append(StremioTurboService.prefetchStatus);
+        sb.append("• Cache disco: ").append(snap.cacheStr()).append("  •  ").append(StremioTurboService.prefetchStatus);
         if (live != null && live.activeTorrents > 0) {
-            sb.append(String.format("\n• Descarga ahora: %.2f MB/s (%d peers)", live.downloadMBps, live.connectedPeers));
+            sb.append(String.format("\n• En vivo: %.2f MB/s (%d peers / %d activos)",
+                    live.downloadMBps, live.connectedPeers, live.unchokedPeers));
+            if (live.primaryStream != null && live.primaryStream.bufferedAheadBytes > 0) {
+                sb.append(" • Colchon +").append(live.primaryStream.bufferedAheadBytes / 1048576L).append(" MB");
+            }
         }
         tvLiveInfo.setText(sb.toString());
     }

@@ -170,6 +170,9 @@ public class HomeActivity extends Activity {
         super.onResume();
         backdropView.startAmbientMotion();
         updateTurboButtonLabel();
+        if (slides.isEmpty()) {
+            fetchSlidesAsync();
+        }
 
         mainHandler.removeCallbacks(clockTicker);
         mainHandler.post(clockTicker);
@@ -188,6 +191,22 @@ public class HomeActivity extends Activity {
         mainHandler.removeCallbacks(clockTicker);
         mainHandler.removeCallbacks(slideTicker);
         mainHandler.removeCallbacks(weatherTicker);
+    }
+
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level >= TRIM_MEMORY_UI_HIDDEN && !slides.isEmpty()) {
+            // Free cached backdrop bitmaps while Stremio/apps are playing so 1.7 GB RAM stays free
+            slideBackdropImg.setImageDrawable(null);
+            for (LiveFeedService.ShowSlide s : slides) {
+                if (s.backdropBitmap != null && !s.backdropBitmap.isRecycled()) {
+                    s.backdropBitmap.recycle();
+                    s.backdropBitmap = null;
+                }
+            }
+            slides = new ArrayList<>();
+        }
     }
 
     @Override
